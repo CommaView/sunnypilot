@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from openpilot.sunnypilot.commaview import integration
-from openpilot.sunnypilot.commaview.integration import CommaViewIntegration, JobKind, JobState, PairingUnavailable
+from openpilot.sunnypilot.commaview.integration import CommaViewIntegration, JobKind, JobState, PairingUnavailable, UpdateState
 
 
 def write_script(path, body: str) -> None:
@@ -39,6 +39,7 @@ def runtime(tmp_path, monkeypatch):
   monkeypatch.setattr(integration, "RUNTIME_DIR", str(runtime_dir))
   monkeypatch.setattr(integration, "LOG_DIR", str(tmp_path / "logs"))
   monkeypatch.setattr(integration, "CONTROL_URL", "http://127.0.0.1:9")  # nothing listens
+  monkeypatch.setattr(integration, "CURRENT_RELEASE_URL", "http://127.0.0.1:9/api/current-release")
   monkeypatch.setattr(integration, "STATUS_TTL_S", 0.0)
   return runtime_dir
 
@@ -46,12 +47,13 @@ def runtime(tmp_path, monkeypatch):
 @pytest.fixture
 def control_api(monkeypatch):
   answer = {"version": "v0.0.60-alpha.1", "rebootRequired": True, "roadPhase": "parked",
-            "deferredMaintenance": {"state": "none"}, "capabilities": ["runtime-update", "phones"]}
+            "deferredMaintenance": {"state": "none"}, "capabilities": ["runtime-update", "phones"],
+            "_current": "v0.0.60-alpha.1"}
 
   class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-      body = json.dumps(answer).encode()
-      self.send_response(200 if self.path == "/commaview/status" else 404)
+      body = json.dumps(answer if self.path == "/commaview/status" else {"runtimeTag": answer["_current"]}).encode()
+      self.send_response(200 if self.path in ("/commaview/status", "/api/current-release") else 404)
       self.send_header("Content-Length", str(len(body)))
       self.end_headers()
       self.wfile.write(body)
@@ -62,6 +64,7 @@ def control_api(monkeypatch):
   server = HTTPServer(("127.0.0.1", 0), Handler)
   threading.Thread(target=server.serve_forever, daemon=True).start()
   monkeypatch.setattr(integration, "CONTROL_URL", f"http://127.0.0.1:{server.server_port}")
+  monkeypatch.setattr(integration, "CURRENT_RELEASE_URL", f"http://127.0.0.1:{server.server_port}/api/current-release")
   yield answer
   server.shutdown()
 
@@ -165,3 +168,37 @@ def test_pairing_code_unavailable(runtime):
   with pytest.raises(PairingUnavailable, match="bad_answer"):
     CommaViewIntegration().pairing_code()
 
+
+
+@pytest.mark.parametrize(("installed", "current", "state"), [
+  ("v0.0.62-beta", "v0.0.63-beta", UpdateState.AVAILABLE),
+  ("v0.0.62-beta", "v0.0.62-beta", UpdateState.UP_TO_DATE),
+  ("v0.0.63-alpha.2", "v0.0.62-beta", UpdateState.AHEAD),  # an alpha tester's comma, updated from the app
+  ("v0.0.63-alpha.2", "v0.0.63-beta", UpdateState.AVAILABLE),  # the beta of the same version follows its alphas
+  ("v0.0.63-alpha.2", "v0.0.63-alpha.10", UpdateState.AVAILABLE),
+  ("v0.0.63-beta", "v0.0.63", UpdateState.AVAILABLE),
+  ("v1.2.3-test.1", "v0.0.62-beta", UpdateState.UNKNOWN),  # a name it can't place: Update tries, the installer decides
+  ("v0.0.62-beta", "", UpdateState.UNKNOWN),  # the lookup failed
+  ("0.0.62-beta", "v0.0.62-beta", UpdateState.UP_TO_DATE),
+])
+def test_update_state(installed, current, state):
+  assert integration.update_state(installed, current) == state
+
+
+def test_status_says_whether_an_update_is_offered(runtime, control_api):
+  (runtime / "version.env").write_text('RELEASE_TAG="v0.0.60-alpha.1"\n')
+  status = fresh_status(CommaViewIntegration())
+  assert status.current_release == "v0.0.60-alpha.1" and status.update == UpdateState.UP_TO_DATE
+
+  control_api["_current"] = "v0.0.61-beta"
+  status = fresh_status(CommaViewIntegration())
+  assert status.current_release == "v0.0.61-beta" and status.update == UpdateState.AVAILABLE
+
+  control_api["_current"] = "v0.0.59-beta"
+  assert fresh_status(CommaViewIntegration()).update == UpdateState.AHEAD
+
+
+def test_status_without_the_lookup(runtime):
+  (runtime / "version.env").write_text('RELEASE_TAG="v0.0.60-alpha.1"\n')
+  status = fresh_status(CommaViewIntegration())
+  assert status.current_release == "" and status.update == UpdateState.UNKNOWN

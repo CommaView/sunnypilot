@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -30,6 +31,8 @@ from enum import Enum
 RUNTIME_DIR = os.environ.get("COMMAVIEW_RUNTIME_DIR", "/data/commaview")
 INSTALLER_URL = os.environ.get("COMMAVIEW_INSTALLER_URL", "https://commaview.com/commaviewd/install.sh")
 CONTROL_URL = os.environ.get("COMMAVIEW_CONTROL_URL", "http://127.0.0.1:5002")
+# The release CommaView offers everyone, as the installer looks it up.
+CURRENT_RELEASE_URL = os.environ.get("COMMAVIEW_CURRENT_RELEASE_URL", "https://commaview.com/api/current-release")
 LOG_DIR = os.environ.get("COMMAVIEW_INTEGRATION_LOG_DIR", "/data/commaview-integration")
 
 # The installer's own exit codes (CommaView's install guide).
@@ -37,8 +40,16 @@ EXIT_DRIVING = 42  # refused while driving: nothing changed
 EXIT_QUEUED = 75  # queued until the car is parked or offroad (--force-offroad)
 
 STATUS_TTL_S = 2.0
+CURRENT_RELEASE_TTL_S = 15 * 60
 JOB_TIMEOUT_S = 15 * 60
 PAIR_TIMEOUT_S = 10
+
+
+class UpdateState(Enum):
+  UNKNOWN = "unknown"  # nothing installed, or the current release couldn't be looked up: Update tries anyway
+  AVAILABLE = "available"  # the current release is newer than this comma's
+  UP_TO_DATE = "up_to_date"  # this comma has the current release
+  AHEAD = "ahead"  # this comma has a newer runtime than the current release (an alpha tester's, from the app)
 
 
 class JobKind(Enum):
@@ -66,6 +77,8 @@ class RuntimeStatus:
   road_phase: str = ""
   deferred_maintenance: str = ""
   capabilities: list[str] = field(default_factory=list)
+  current_release: str = ""
+  update: UpdateState = UpdateState.UNKNOWN
 
 
 @dataclass
@@ -107,6 +120,32 @@ def _read_version_env(path: str) -> str:
   return ""
 
 
+def release_order(tag: str) -> tuple[int, int, int, int, int] | None:
+  """How releases sort, as the installer sorts them: a version, then dev < alpha < beta < the release itself, then
+  the build's number. None for a name it can't place."""
+  match = re.fullmatch(r"v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-(dev|alpha|beta)(?:\.(\d{1,9}))?)?", tag.strip())
+  if not match:
+    return None
+  major, minor, patch, stage, number = match.groups()
+  rank = {"dev": 0, "alpha": 1, "beta": 2, None: 3}[stage]
+  return int(major), int(minor), int(patch), rank, int(number or 0)
+
+
+def update_state(installed: str, current: str) -> UpdateState:
+  have, offered = release_order(installed), release_order(current)
+  if have is None or offered is None:
+    return UpdateState.UNKNOWN
+  if offered > have:
+    return UpdateState.AVAILABLE
+  return UpdateState.UP_TO_DATE if offered == have else UpdateState.AHEAD
+
+
+def _fetch_current_release() -> str:
+  with urllib.request.urlopen(CURRENT_RELEASE_URL, timeout=5.0) as answer:
+    tag = json.loads(answer.read(64 * 1024)).get("runtimeTag")
+  return tag if isinstance(tag, str) and release_order(tag) else ""
+
+
 def _fetch_status() -> dict:
   with urllib.request.urlopen(f"{CONTROL_URL}/commaview/status", timeout=1.0) as answer:
     return json.loads(answer.read(256 * 1024))
@@ -125,6 +164,8 @@ class CommaViewIntegration:
     self._status = RuntimeStatus()
     self._status_at = float("-inf")
     self._status_refreshing = False
+    self._current_release = ""
+    self._current_release_at = float("-inf")
     self._job = Job()
 
   # --- status -----------------------------------------------------------------------------------------------------
@@ -157,10 +198,24 @@ class CommaViewIntegration:
         status.capabilities = [str(c) for c in capabilities] if isinstance(capabilities, list) else []
       except Exception:
         status.running = False
+      status.current_release = self._current_release_tag()
+      installed = _read_version_env(os.path.join(RUNTIME_DIR, "version.env")) or status.version
+      status.update = update_state(installed, status.current_release)
     with self._lock:
       self._status = status
       self._status_at = time.monotonic()
       self._status_refreshing = False
+
+  def _current_release_tag(self) -> str:
+    """The current release, looked up again every quarter of an hour (and after every job); "" when unknown."""
+    if time.monotonic() - self._current_release_at > CURRENT_RELEASE_TTL_S:
+      try:
+        self._current_release = _fetch_current_release()
+      except Exception:
+        self._current_release = ""
+      # A failed lookup is tried again sooner.
+      self._current_release_at = time.monotonic() - (0 if self._current_release else CURRENT_RELEASE_TTL_S - 60)
+    return self._current_release
 
   # --- install, update, uninstall ---------------------------------------------------------------------------------
 
@@ -221,6 +276,7 @@ class CommaViewIntegration:
     with self._lock:
       self._job = Job(kind=kind, state=state, started_at=self._job.started_at, exit_code=exit_code, last_line=_last_line(output))
       self._status_at = float("-inf")  # read the status again now
+      self._current_release_at = float("-inf")
 
   # --- pairing ----------------------------------------------------------------------------------------------------
 

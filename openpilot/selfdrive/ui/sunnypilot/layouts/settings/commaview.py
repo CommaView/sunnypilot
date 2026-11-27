@@ -6,7 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 import pyray as rl
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.sunnypilot.commaview.integration import commaview, JobKind, JobState
+from openpilot.sunnypilot.commaview.integration import commaview, JobKind, JobState, UpdateState
 from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets.commaview_pairing_dialog import CommaViewPairingDialog
@@ -122,11 +122,17 @@ class CommaViewLayout(Widget):
   def _main_button_text() -> str:
     if commaview.job().state == JobState.RUNNING:
       return tr("WAIT")
-    return tr("UPDATE") if commaview.status().installed else tr("INSTALL")
+    status = commaview.status()
+    if not status.installed:
+      return tr("INSTALL")
+    # This comma has the current release, or a newer one from the app (an alpha tester's): nothing to update to here.
+    return tr("UP TO DATE") if status.update in (UpdateState.UP_TO_DATE, UpdateState.AHEAD) else tr("UPDATE")
 
   @staticmethod
   def _main_button_enabled() -> bool:
-    return commaview.job().state != JobState.RUNNING and not ui_state.is_onroad()
+    status = commaview.status()
+    up_to_date = status.installed and status.update in (UpdateState.UP_TO_DATE, UpdateState.AHEAD)
+    return commaview.job().state != JobState.RUNNING and not ui_state.is_onroad() and not up_to_date
 
   def _handle_main_button(self):
     installed = commaview.status().installed

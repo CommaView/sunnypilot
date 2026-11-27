@@ -9,7 +9,7 @@ from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigConfirmationDialog
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.commaview_pairing_dialog import CommaViewPairingDialogMici
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.sunnypilot.commaview.integration import commaview, Job, JobKind, JobState
+from openpilot.sunnypilot.commaview.integration import commaview, Job, JobKind, JobState, UpdateState
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets import Widget
@@ -31,6 +31,8 @@ def status_text() -> str:
     return tr("not running")
   if status.reboot_required:
     return tr("reboot to finish")
+  if status.update == UpdateState.AVAILABLE:
+    return tr("update available")
   return tr("running")
 
 
@@ -83,6 +85,8 @@ class CommaViewLayoutMici(NavScroller):
     offroad = not ui_state.is_onroad()
 
     self._main_btn.set_text(tr("update") if status.installed else tr("install"))
+    # Up to date, or newer than the current release (an alpha tester's, from the app): nothing to update to here.
+    self._main_btn.set_visible(not (status.installed and status.update in (UpdateState.UP_TO_DATE, UpdateState.AHEAD)))
     self._main_btn.set_enabled(offroad and not busy)
     self._pair_btn.set_visible(status.running)
     self._pair_btn.set_enabled(not busy)
