@@ -92,7 +92,14 @@ class NavButton(Widget):
       content_x,
       rect.y + (OP.NAV_BTN_HEIGHT - text_size.y) / 2
     )
-    rl.draw_text_ex(self.parent._font_medium, self.panel_info.name, text_pos, 55, 0, text_color)
+    # A name too long for the highlight (a long panel name, or a translation) is drawn smaller to fit inside it.
+    font_size = 55
+    room = (rect.x + 40 + OP.SIDEBAR_WIDTH - 50 - 20) - content_x
+    name_width = measure_text_cached(self.parent._font_medium, self.panel_info.name, font_size).x
+    if name_width > room:
+      font_size = font_size * room / name_width
+      text_pos.y += (55 - font_size) / 2
+    rl.draw_text_ex(self.parent._font_medium, self.panel_info.name, text_pos, font_size, 0, text_color)
 
     # Store button rect for click detection
     self.panel_info.button_rect = rect
