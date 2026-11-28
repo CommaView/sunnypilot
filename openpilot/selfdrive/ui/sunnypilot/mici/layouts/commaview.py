@@ -68,14 +68,17 @@ class CommaViewLayoutMici(NavScroller):
     self._last_reported_job: Job | None = None
     self._info = CommaViewInfo()
 
-    self._main_btn = BigButton(tr("install"), "")
+    # comma's own icons, as on the Software and Device screens.
+    self._update_icon = gui_app.texture("icons_mici/settings/device/update.png", 64, 75)
+    self._up_to_date_icon = gui_app.texture("icons_mici/settings/device/up_to_date.png", 64, 64)
+    self._main_btn = BigButton(tr("install"), "", self._update_icon)
     self._main_value = ""
     self._main_btn.set_click_callback(self._handle_main)
-    self._pair_btn = BigButton(tr("pair"), "")
+    self._pair_btn = BigButton(tr("pair"), "", gui_app.texture("icons_mici/settings/device/pair.png", 85, 64))
     self._pair_btn.set_click_callback(lambda: gui_app.push_widget(CommaViewPairingDialogMici()))
-    self._reboot_btn = BigButton(tr("reboot"), "")
+    self._reboot_btn = BigButton(tr("reboot"), "", gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70))
     self._reboot_btn.set_click_callback(self._handle_reboot)
-    self._remove_btn = BigButton(tr("remove"), "")
+    self._remove_btn = BigButton(tr("remove"), "", gui_app.texture("icons_mici/settings/device/uninstall.png", 64, 64))
     self._remove_btn.set_click_callback(self._handle_remove)
 
     self._scroller.add_widgets([self._info, self._main_btn, self._pair_btn, self._reboot_btn, self._remove_btn])
@@ -104,6 +107,9 @@ class CommaViewLayoutMici(NavScroller):
       self._main_btn.set_text(text)
       self._main_btn.set_value(value)
       self._main_value = value
+      self._main_btn.set_icon(self._up_to_date_icon if value == tr("up to date") else self._update_icon)
+    # Turning while it checks or works, as openpilot's update button.
+    self._main_btn.set_rotate_icon(checking or busy)
     installs = not status.installed or status.update == UpdateState.AVAILABLE
     self._main_btn.set_enabled(not busy and not checking and (offroad or not installs))
     self._pair_btn.set_visible(status.running)
