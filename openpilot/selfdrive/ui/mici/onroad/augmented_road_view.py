@@ -4,6 +4,7 @@ from openpilot.cereal import log
 from opendbc.car.structs import car
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+from openpilot.selfdrive.ui.sunnypilot import onroad_export
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
@@ -261,6 +262,8 @@ class AugmentedRoadView(CameraView):
 
     # Render the base camera view
     super()._render(self._content_rect)
+    onroad_export.set_onroad_camera(active_camera="wideRoad" if self.stream_type == WIDE_CAM else "road",
+                                    wide_camera_available=WIDE_CAM in self.available_streams)
 
     # Draw all UI overlays
     self._model_renderer.render(self._content_rect)
@@ -438,6 +441,9 @@ class AugmentedRoadView(CameraView):
       [0.0, 0.0, 1.0]
     ])
     self._model_renderer.set_transform(video_transform @ calib_transform)
+    onroad_export.set_onroad_projection(ui_state=ui_state, active_camera="wideRoad" if is_wide_camera else "road",
+                                        content_rect=self._content_rect, video_frame_matrix=self._cached_matrix,
+                                        model_transform=video_transform @ calib_transform, camera_offset=self._model_renderer._camera_offset)
 
     return self._cached_matrix
 
