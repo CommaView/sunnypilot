@@ -16,6 +16,7 @@ from openpilot.common.hardware.usb import cable_connected, get_usb_state, is_che
 from openpilot.selfdrive.modeld.helpers import chestnut_compiled
 from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
 
+from openpilot.selfdrive.ui.sunnypilot import onroad_export
 from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP, DeviceSP
 
 BACKLIGHT_OFFROAD = 65 if HARDWARE.get_device_type() == "mici" else 50
@@ -154,6 +155,7 @@ class UIState(UIStateSP):
     self._update_chestnut_state()
     device.update()
     UIStateSP.update(self)
+    onroad_export.publish(self)
 
   def _params_refresh_worker(self):
     drop_realtime()
