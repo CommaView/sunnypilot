@@ -34,6 +34,8 @@ CONTROL_URL = os.environ.get("COMMAVIEW_CONTROL_URL", "http://127.0.0.1:5002")
 # The release CommaView offers everyone, as the installer looks it up.
 CURRENT_RELEASE_URL = os.environ.get("COMMAVIEW_CURRENT_RELEASE_URL", "https://commaview.com/api/current-release")
 LOG_DIR = os.environ.get("COMMAVIEW_INTEGRATION_LOG_DIR", "/data/commaview-integration")
+# commaview.com refuses Python's default User-Agent, so requests there name this integration.
+USER_AGENT = "sunnypilot-commaview/1"
 
 # The installer's own exit codes (CommaView's install guide).
 EXIT_DRIVING = 42  # refused while driving: nothing changed
@@ -140,8 +142,12 @@ def update_state(installed: str, current: str) -> UpdateState:
   return UpdateState.UP_TO_DATE if offered == have else UpdateState.AHEAD
 
 
+def _request(url: str) -> urllib.request.Request:
+  return urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+
+
 def _fetch_current_release() -> str:
-  with urllib.request.urlopen(CURRENT_RELEASE_URL, timeout=5.0) as answer:
+  with urllib.request.urlopen(_request(CURRENT_RELEASE_URL), timeout=5.0) as answer:
     tag = json.loads(answer.read(64 * 1024)).get("runtimeTag")
   return tag if isinstance(tag, str) and release_order(tag) else ""
 
@@ -242,7 +248,7 @@ class CommaViewIntegration:
       return ["bash", installed, *queue]
     # First install: the hosted installer, downloaded over HTTPS to a file this process owns, then run.
     script = os.path.join(workdir, "install.sh")
-    with urllib.request.urlopen(INSTALLER_URL, timeout=30) as answer, open(script, "wb") as f:
+    with urllib.request.urlopen(_request(INSTALLER_URL), timeout=30) as answer, open(script, "wb") as f:
       shutil.copyfileobj(answer, f)
     return ["bash", script, *queue]
 

@@ -52,6 +52,8 @@ def control_api(monkeypatch):
 
   class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+      if self.path == "/api/current-release":
+        answer["_agent"] = self.headers.get("User-Agent", "")
       body = json.dumps(answer if self.path == "/commaview/status" else {"runtimeTag": answer["_current"]}).encode()
       self.send_response(200 if self.path in ("/commaview/status", "/api/current-release") else 404)
       self.send_header("Content-Length", str(len(body)))
@@ -202,3 +204,10 @@ def test_status_without_the_lookup(runtime):
   (runtime / "version.env").write_text('RELEASE_TAG="v0.0.60-alpha.1"\n')
   status = fresh_status(CommaViewIntegration())
   assert status.current_release == "" and status.update == UpdateState.UNKNOWN
+
+
+def test_commaview_com_is_asked_with_the_integrations_user_agent(control_api):
+  # commaview.com refuses Python's default User-Agent with 403.
+  assert integration._fetch_current_release() == "v0.0.60-alpha.1"
+  assert control_api["_agent"] == integration.USER_AGENT
+  assert not control_api["_agent"].startswith("Python-urllib")
