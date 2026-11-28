@@ -16,11 +16,13 @@ it without blocking the UI thread.
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -52,6 +54,8 @@ SAMPLE_EVERY_S = 1.0
 # Opening the panel with nothing running samples the same for this long (panel.log): what's normal, to compare with.
 PANEL_WATCH_S = 20.0
 PANEL_WATCH_EVERY_S = 60.0
+# How often the profiler looks at where the UI's drawing thread is, while sampling.
+PROFILE_EVERY_S = 0.01
 
 
 class UpdateState(Enum):
@@ -231,6 +235,32 @@ def _thread_times() -> dict[int, tuple[str, int]]:
     except (OSError, ValueError, IndexError):
       continue
   return times
+
+
+def _main_wchan() -> str:
+  """What the UI's main (drawing) thread is doing to the kernel: R when running, else what it sleeps on."""
+  tid = os.getpid()
+  try:
+    with open(f"/proc/self/task/{tid}/stat") as f:
+      stat = f.read()
+    state = stat[stat.rindex(")") + 2]
+    if state == "R":
+      return "running"
+    with open(f"/proc/self/task/{tid}/wchan") as f:
+      return f"{state}:{f.read().strip() or '?'}"
+  except (OSError, IndexError):
+    return "?"
+
+
+def _main_where(main_ident: int | None) -> str:
+  """The line the main thread runs, and its caller's, as file:line function."""
+  frame = sys._current_frames().get(main_ident) if main_ident else None
+  where = []
+  while frame is not None and len(where) < 2:
+    code = frame.f_code
+    where.append(f"{os.path.basename(code.co_filename)}:{frame.f_lineno} {code.co_name}")
+    frame = frame.f_back
+  return " < ".join(where) or "?"
 
 
 def _process_times() -> dict[int, tuple[str, int]]:
@@ -467,6 +497,21 @@ class CommaViewIntegration:
     most, how the UI's own process spent its CPU (drawing, and each of this module's threads), and the panel's
     slowest frame, into the job's log."""
     _name_thread("cv-sampler")
+    # Where the drawing thread is, every 10 ms: the Python line, and what the kernel says it waits on.
+    wheres: collections.Counter[str] = collections.Counter()
+    waits: collections.Counter[str] = collections.Counter()
+    counts_lock = threading.Lock()
+    main_ident = threading.main_thread().ident
+
+    def profile():
+      _name_thread("cv-profiler")
+      while not stop.wait(PROFILE_EVERY_S):
+        wait, where = _main_wchan(), _main_where(main_ident)
+        with counts_lock:
+          waits[wait] += 1
+          wheres[where] += 1
+
+    threading.Thread(target=profile, daemon=True).start()
     before, procs_before, threads_before = _cpu_times(), _process_times(), _thread_times()
     while not stop.wait(SAMPLE_EVERY_S):
       now, procs, threads = _cpu_times(), _process_times(), _thread_times()
@@ -491,6 +536,12 @@ class CommaViewIntegration:
       except OSError:
         pass
       log.write("-- " + "; ".join(parts))
+      with counts_lock:
+        top_waits, top_wheres = waits.most_common(3), wheres.most_common(3)
+        waits.clear()
+        wheres.clear()
+      log.write("   ui waits " + ", ".join(f"{w} x{n}" for w, n in top_waits))
+      log.write("   ui at " + " | ".join(f"{w} x{n}" for w, n in top_wheres))
       before, procs_before, threads_before = now, procs, threads
 
   # --- pairing ----------------------------------------------------------------------------------------------------

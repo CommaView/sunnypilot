@@ -266,3 +266,20 @@ def test_samples_tell_the_uis_drawing_from_this_modules_threads(runtime, monkeyp
   samples = [line for line in log if "  -- cpu " in line]
   assert 2 <= len(samples) <= 4
   assert all("ui process ui " in line and "cv-sampler" in line for line in samples)
+
+
+def test_samples_say_where_the_drawing_thread_is(runtime, monkeypatch):
+  monkeypatch.setattr(integration, "SAMPLE_EVERY_S", 0.1)
+  monkeypatch.setattr(integration, "PANEL_WATCH_S", 0.35)
+  cv = CommaViewIntegration()
+  cv.watch_panel()
+  log_path = runtime.parent / "logs" / "panel.log"
+
+
+  def drawing():
+    time.sleep(0.6)
+
+  drawing()  # the main thread here, as the UI's drawing
+  wait_for(lambda: log_path.exists() and "ui at " in log_path.read_text())
+  log = log_path.read_text()
+  assert " drawing < test_integration.py:" in log and "ui waits S:" in log
