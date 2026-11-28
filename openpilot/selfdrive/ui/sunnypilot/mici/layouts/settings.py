@@ -9,6 +9,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsBigBut
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import DeviceLayoutMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigCircleButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.commaview import CommaViewLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.sunnylink import SunnylinkLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMici
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -27,6 +28,12 @@ class SunnylinkBigButton(SettingsBigButton):
   def _get_label_font_size(self):
     # Audiowide runs wider than Inter: "sunnylink" wraps to two lines at 64
     return 56
+
+
+class CommaViewBigButton(SettingsBigButton):
+  def _get_label_font_size(self):
+    # "commaview" wraps at 64 and runs into the icon
+    return 52
 
 
 class SettingsLayoutSP(OP.SettingsLayout):
@@ -64,10 +71,15 @@ class SettingsLayoutSP(OP.SettingsLayout):
     self._disable_offroad_btn.set_click_callback(lambda: self._handle_always_offroad(False))
     self._disable_offroad_btn.set_visible(lambda: ui_state.always_offroad)
 
+    commaview_panel = CommaViewLayoutMici()
+    commaview_btn = CommaViewBigButton(tr("commaview"), "", gui_app.texture("icons_mici/settings/device/phone.png", ICON_SIZE, ICON_SIZE))
+    commaview_btn.set_click_callback(lambda: gui_app.push_widget(commaview_panel))
+
     items = self._scroller._items.copy()
 
     items.insert(1, models_btn)
     items.insert(5, sunnylink_btn)
+    items.insert(6, commaview_btn)
 
     # front slots (only one ever visible at a time): exit-always-offroad, then enable-onroad
     items.insert(0, self._enable_offroad_btn_onroad)
