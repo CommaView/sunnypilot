@@ -7,6 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 import json
 import os
 import stat
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -283,3 +285,39 @@ def test_samples_say_where_the_drawing_thread_is(runtime, monkeypatch):
   wait_for(lambda: log_path.exists() and "ui at " in log_path.read_text())
   log = log_path.read_text()
   assert " drawing < test_integration.py:" in log and "ui waits S:" in log
+
+
+PROBE = "import os; print(os.sched_getscheduler(0) == os.SCHED_OTHER, len(os.sched_getaffinity(0)) == os.cpu_count(), os.nice(0))"
+
+
+def test_the_installer_runs_as_an_ordinary_background_process(runtime):
+  # The UI runs pinned to one core; its children must not inherit that (they starved the UI).
+  write_script(runtime / "install.sh", f'python3 -c "{PROBE}"\n')
+  parent_nice = os.nice(0)
+  original = os.sched_getaffinity(0)
+  os.sched_setaffinity(0, {sorted(original)[0]})
+  try:
+    cv = CommaViewIntegration()
+    cv.start(JobKind.UPDATE)
+    wait_for(lambda: cv.job().state != JobState.RUNNING)
+  finally:
+    os.sched_setaffinity(0, original)
+  assert cv.job().last_line == f"True True {min(19, parent_nice + integration.BACKGROUND_NICE)}"
+
+
+REALTIME_PARENT = """
+import os, subprocess, sys
+os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(1))
+from openpilot.sunnypilot.commaview.integration import _as_background
+probe = "import os; print(os.sched_getscheduler(0) == os.SCHED_OTHER)"
+print(subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, preexec_fn=_as_background).stdout)
+"""
+
+
+def test_a_realtime_ui_starts_the_installer_as_an_ordinary_process():
+  # Where this machine allows it, as on a comma: a parent at SCHED_FIFO, as openpilot's UI.
+  env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+  done = subprocess.run([sys.executable, "-c", REALTIME_PARENT], capture_output=True, text=True, env=env)
+  if "PermissionError" in done.stderr:
+    pytest.skip("this machine doesn't allow realtime scheduling")
+  assert done.stdout.strip() == "True", done.stderr

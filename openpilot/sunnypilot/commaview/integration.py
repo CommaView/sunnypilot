@@ -207,6 +207,28 @@ def _cpu_times() -> tuple[int, int, int] | None:
   return sum(fields), idle, iowait
 
 
+# How far below normal the installer and the pairing helper run.
+BACKGROUND_NICE = 10
+
+
+def _as_background() -> None:
+  """In a child of the UI, before it runs: an ordinary background process. openpilot's UI runs realtime (SCHED_FIFO)
+  pinned to its own core, and a child inherits both: the installer (and the runtime it starts) would share the UI's
+  core at the UI's priority, which nice and ionice don't lower, and the UI stuttered for the whole install."""
+  try:
+    os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
+  except (AttributeError, OSError):
+    pass
+  try:
+    os.sched_setaffinity(0, range(os.cpu_count() or 1))
+  except (AttributeError, OSError):
+    pass
+  try:
+    os.nice(BACKGROUND_NICE)
+  except OSError:
+    pass
+
+
 def _name_thread(name: str) -> None:
   """Gives the calling thread a name of its own in /proc (prctl PR_SET_NAME), so the samples can tell the UI's own
   drawing from this module's threads in the UI's process."""
@@ -435,6 +457,7 @@ class CommaViewIntegration:
         command = self._command(kind, queue_if_driving, workdir)
         log.write("running: " + " ".join(os.path.basename(c) if i == 1 else c for i, c in enumerate(command)))
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=workdir,
+                                   preexec_fn=_as_background,
                                    errors="replace")
         watchdog = threading.Timer(JOB_TIMEOUT_S, process.kill)
         watchdog.start()
@@ -553,7 +576,8 @@ class CommaViewIntegration:
     if not os.path.isfile(binary):
       raise PairingUnavailable("not_installed")
     try:
-      done = subprocess.run([binary, "phones", "screen-invite"], capture_output=True, text=True, timeout=PAIR_TIMEOUT_S)
+      done = subprocess.run([binary, "phones", "screen-invite"], capture_output=True, text=True, timeout=PAIR_TIMEOUT_S,
+                            preexec_fn=_as_background)
     except (OSError, subprocess.TimeoutExpired) as e:
       raise PairingUnavailable("no_answer") from e
     if done.returncode == 2:
