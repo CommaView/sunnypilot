@@ -49,6 +49,9 @@ PAIR_TIMEOUT_S = 10
 CHECK_ANSWER_SHOWN_S = 4.0
 # While a job runs, how often the system's load is written to its log (with how smoothly the panel drew meanwhile).
 SAMPLE_EVERY_S = 1.0
+# Opening the panel with nothing running samples the same for this long (panel.log): what's normal, to compare with.
+PANEL_WATCH_S = 20.0
+PANEL_WATCH_EVERY_S = 60.0
 
 
 class UpdateState(Enum):
@@ -200,6 +203,36 @@ def _cpu_times() -> tuple[int, int, int] | None:
   return sum(fields), idle, iowait
 
 
+def _name_thread(name: str) -> None:
+  """Gives the calling thread a name of its own in /proc (prctl PR_SET_NAME), so the samples can tell the UI's own
+  drawing from this module's threads in the UI's process."""
+  try:
+    import ctypes
+    ctypes.CDLL(None).prctl(15, name.encode()[:15], 0, 0, 0)
+  except Exception:
+    pass
+
+
+def _thread_times() -> dict[int, tuple[str, int]]:
+  """This process's threads: name ("ui" for the main thread, which draws) and CPU jiffies."""
+  times = {}
+  main = os.getpid()
+  try:
+    tids = os.listdir("/proc/self/task")
+  except OSError:
+    return times
+  for tid in tids:
+    try:
+      with open(f"/proc/self/task/{tid}/stat") as f:
+        stat = f.read()
+      name = "ui" if int(tid) == main else stat[stat.index("(") + 1:stat.rindex(")")]
+      rest = stat[stat.rindex(")") + 2:].split()
+      times[int(tid)] = (name, int(rest[11]) + int(rest[12]))
+    except (OSError, ValueError, IndexError):
+      continue
+  return times
+
+
 def _process_times() -> dict[int, tuple[str, int]]:
   """Each process's name and CPU jiffies (user + system), from /proc/<pid>/stat."""
   times = {}
@@ -235,6 +268,7 @@ class CommaViewIntegration:
     self._check_answered_at = float("-inf")
     # The longest gap between two of the panel's frames since the sampler last looked (note_frame).
     self._frame_gap_max = 0.0
+    self._panel_watched_at = float("-inf")
 
   # --- status -----------------------------------------------------------------------------------------------------
 
@@ -270,6 +304,7 @@ class CommaViewIntegration:
       return time.monotonic() - self._check_answered_at < CHECK_ANSWER_SHOWN_S
 
   def _refresh_status(self) -> None:
+    _name_thread("cv-status")
     with self._lock:
       generation = self._check_generation
     status = RuntimeStatus()
@@ -354,6 +389,7 @@ class CommaViewIntegration:
       self._frame_gap_max = seconds
 
   def _run_job(self, kind: JobKind, queue_if_driving: bool) -> None:
+    _name_thread("cv-job")
     os.makedirs(LOG_DIR, exist_ok=True)
     log_path = os.path.join(LOG_DIR, f"{kind.value}.log")
     exit_code: int | None = None
@@ -403,12 +439,37 @@ class CommaViewIntegration:
       self._status_at = float("-inf")  # read the status again now
       self._current_release_at = float("-inf")
 
+  def watch_panel(self) -> None:
+    """The panel opened: with nothing running, sample for a while into panel.log, for what's normal on this comma
+    (at most once a minute)."""
+    with self._lock:
+      if self._job.state == JobState.RUNNING or time.monotonic() - self._panel_watched_at < PANEL_WATCH_EVERY_S:
+        return
+      self._panel_watched_at = time.monotonic()
+      self._frame_gap_max = 0.0
+
+    def watch():
+      try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+      except OSError:
+        return
+      log = _JobLog(os.path.join(LOG_DIR, "panel.log"), time.monotonic())
+      log.write("the panel opened, nothing running")
+      stop = threading.Event()
+      threading.Timer(PANEL_WATCH_S, stop.set).start()
+      self._sample(log, stop)
+      log.close()
+
+    threading.Thread(target=watch, daemon=True).start()
+
   def _sample(self, log: _JobLog, stop: threading.Event) -> None:
     """Each second while a job runs: the CPU's use (and how much of it waited on storage), the processes that used
-    most, and the panel's slowest frame, into the job's log."""
-    before, procs_before = _cpu_times(), _process_times()
+    most, how the UI's own process spent its CPU (drawing, and each of this module's threads), and the panel's
+    slowest frame, into the job's log."""
+    _name_thread("cv-sampler")
+    before, procs_before, threads_before = _cpu_times(), _process_times(), _thread_times()
     while not stop.wait(SAMPLE_EVERY_S):
-      now, procs = _cpu_times(), _process_times()
+      now, procs, threads = _cpu_times(), _process_times(), _thread_times()
       parts = []
       if before and now:
         total = max(1, now[0] - before[0])
@@ -417,6 +478,11 @@ class CommaViewIntegration:
       used = sorted(((t - procs_before[pid][1], name) for pid, (name, t) in procs.items() if pid in procs_before),
                     reverse=True)[:3]
       parts.append("top " + ", ".join(f"{name} {jiffies}" for jiffies, name in used if jiffies > 0))
+      by_name: dict[str, int] = {}
+      for tid, (name, t) in threads.items():
+        label = name if name == "ui" or name.startswith("cv-") else "other"
+        by_name[label] = by_name.get(label, 0) + t - threads_before.get(tid, (name, t))[1]
+      parts.append("ui process " + ", ".join(f"{name} {by_name[name]}" for name in sorted(by_name, key=lambda n: (n != "ui", n))))
       gap, self._frame_gap_max = self._frame_gap_max, 0.0
       parts.append(f"ui slowest frame {gap * 1000:.0f} ms" if gap else "ui not on this panel")
       try:
@@ -425,7 +491,7 @@ class CommaViewIntegration:
       except OSError:
         pass
       log.write("-- " + "; ".join(parts))
-      before, procs_before = now, procs
+      before, procs_before, threads_before = now, procs, threads
 
   # --- pairing ----------------------------------------------------------------------------------------------------
 

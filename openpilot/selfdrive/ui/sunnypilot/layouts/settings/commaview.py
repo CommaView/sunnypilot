@@ -217,3 +217,5 @@ class CommaViewLayout(Widget):
     self._scroller.show_event()
     # A release may have come out since the last look (every quarter of an hour).
     commaview.check_for_update(announce=False)
+    # What's normal on this comma, to compare an install's log with (panel.log).
+    commaview.watch_panel()

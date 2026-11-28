@@ -250,3 +250,19 @@ def test_a_tapped_check_shows_its_answer_for_a_moment(runtime, control_api, monk
   wait_for(lambda: not cv.checking())
   assert cv.just_checked() and cv.status().update == UpdateState.UP_TO_DATE
   wait_for(lambda: not cv.just_checked())
+
+
+def test_samples_tell_the_uis_drawing_from_this_modules_threads(runtime, monkeypatch):
+  monkeypatch.setattr(integration, "SAMPLE_EVERY_S", 0.1)
+  monkeypatch.setattr(integration, "PANEL_WATCH_S", 0.35)
+  cv = CommaViewIntegration()
+  cv.watch_panel()
+  cv.watch_panel()  # once a minute at most
+  log_path = runtime.parent / "logs" / "panel.log"
+  wait_for(lambda: log_path.exists() and "ui process" in log_path.read_text())
+  time.sleep(0.5)
+  log = log_path.read_text().splitlines()
+  assert log[0].endswith("the panel opened, nothing running")
+  samples = [line for line in log if "  -- cpu " in line]
+  assert 2 <= len(samples) <= 4
+  assert all("ui process ui " in line and "cv-sampler" in line for line in samples)
