@@ -51,11 +51,10 @@ class CommaViewInfo(Widget):
   def _update_state(self):
     super()._update_state()
     self._status.set_text(status_text())
-    # The release it would update to is on the update button.
     self._version.set_text(commaview.status().version or tr("none"))
 
   def _render(self, _):
-    # Rectangles of their own: a label made with no text has no height of its own.
+    # fixed rects: an empty label has no height
     x, width = self._rect.x + 20, self._rect.width - 20
     for label, y, height in ((self._status_header, -10, 56), (self._status, 43, 40), (self._version_header, 84, 56),
                              (self._version, 136, 40)):
@@ -68,7 +67,6 @@ class CommaViewLayoutMici(NavScroller):
     self._last_reported_job: Job | None = None
     self._info = CommaViewInfo()
 
-    # comma's own icons, as on the Software and Device screens.
     self._update_icon = gui_app.texture("icons_mici/settings/device/update.png", 64, 75)
     self._up_to_date_icon = gui_app.texture("icons_mici/settings/device/up_to_date.png", 64, 64)
     self._main_btn = BigButton(tr("install"), "", self._update_icon)
@@ -90,8 +88,6 @@ class CommaViewLayoutMici(NavScroller):
     offroad = not ui_state.is_onroad()
 
     checking = commaview.checking()
-    # Install; update when there's one; otherwise check for update, as openpilot's software screen: "checking...",
-    # then "up to date" for a moment.
     if not status.installed:
       text, value = tr("install"), ""
     elif status.update == UpdateState.AVAILABLE:
@@ -108,7 +104,6 @@ class CommaViewLayoutMici(NavScroller):
       self._main_btn.set_value(value)
       self._main_value = value
       self._main_btn.set_icon(self._up_to_date_icon if value == tr("up to date") else self._update_icon)
-    # Turning while it checks or works, as openpilot's update button.
     self._main_btn.set_rotate_icon(checking or busy)
     installs = not status.installed or status.update == UpdateState.AVAILABLE
     self._main_btn.set_enabled(not busy and not checking and (offroad or not installs))
@@ -118,14 +113,13 @@ class CommaViewLayoutMici(NavScroller):
     self._reboot_btn.set_enabled(not ui_state.engaged)
     self._remove_btn.set_visible(status.installed)
     self._remove_btn.set_enabled(offroad and not busy)
-    # The settings close after a few seconds without a touch while the car is on: not while CommaView is working.
+    # keep settings open while working
     if busy or checking:
       device._reset_interactive_timeout()
     self._report_job()
 
   def show_event(self):
     super().show_event()
-    # A release may have come out since the last look (every quarter of an hour).
     commaview.check_for_update(announce=False)
 
   def _handle_main(self):

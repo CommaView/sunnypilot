@@ -120,8 +120,6 @@ class CommaViewLayout(Widget):
       self._uninstall_item,
     ], line_separator=False, spacing=0)
 
-  # --- the main button: install or update -------------------------------------------------------------------------
-
   @staticmethod
   def _main_button_text() -> str:
     if commaview.job().state == JobState.RUNNING:
@@ -131,7 +129,6 @@ class CommaViewLayout(Widget):
       return tr("INSTALL")
     if status.update == UpdateState.AVAILABLE:
       return tr("UPDATE")
-    # The current release, or a newer one from the app (an alpha tester's): a tap asks commaview.com again.
     return tr("CHECKING...") if commaview.checking() else tr("CHECK")
 
   @staticmethod
@@ -158,8 +155,6 @@ class CommaViewLayout(Widget):
 
     gui_app.push_widget(ConfirmDialog(text, tr("Update") if installed else tr("Install"), callback=confirmed))
 
-  # --- pairing, reboot, removal -----------------------------------------------------------------------------------
-
   def _handle_pair(self):
     gui_app.push_widget(CommaViewPairingDialog())
 
@@ -182,8 +177,6 @@ class CommaViewLayout(Widget):
     gui_app.push_widget(ConfirmDialog(tr("Remove CommaView from this comma? Paired phones will need to pair again " +
                                          "after a new install."), tr("Remove"), callback=confirmed))
 
-  # --- results ----------------------------------------------------------------------------------------------------
-
   def _report_job(self):
     job = commaview.job()
     if job.state in (JobState.IDLE, JobState.RUNNING) or job is self._last_reported_job:
@@ -203,7 +196,7 @@ class CommaViewLayout(Widget):
 
   def _update_state(self):
     super()._update_state()
-    # The settings close after a few seconds without a touch while the car is on: not while CommaView is working.
+    # keep settings open while working
     if commaview.job().state == JobState.RUNNING or commaview.checking():
       device._reset_interactive_timeout()
     self._report_job()
@@ -214,5 +207,4 @@ class CommaViewLayout(Widget):
   def show_event(self):
     super().show_event()
     self._scroller.show_event()
-    # A release may have come out since the last look (every quarter of an hour).
     commaview.check_for_update(announce=False)

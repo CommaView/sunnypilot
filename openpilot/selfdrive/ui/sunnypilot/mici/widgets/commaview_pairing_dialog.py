@@ -24,7 +24,6 @@ WHITE_60 = rl.Color(255, 255, 255, int(255 * 0.6))
 
 
 class CommaViewPairingDialogMici(NavWidget):
-  """comma four: the QR code on the left, the code and the comma's address beside it."""
 
   def __init__(self):
     super().__init__()
@@ -64,7 +63,7 @@ class CommaViewPairingDialogMici(NavWidget):
       try:
         if self._qr_texture and self._qr_texture.id != 0:
           rl.unload_texture(self._qr_texture)
-        # Dark on light, with its quiet zone: CommaView's scanner, like most apps', doesn't read an inverted code.
+        # not inverted: most phone scanners can't read white-on-black
         self._qr_texture = make_texture(code.qr_payload())
       except Exception:
         cloudlog.exception("commaview: QR code failed")
@@ -81,7 +80,6 @@ class CommaViewPairingDialogMici(NavWidget):
     x = self._rect.x + 8 + qr_size + 24
     width = int(self._rect.width - (x - self._rect.x) - 8)
     def draw(label: UnifiedLabel, y: float) -> float:
-      # Each label sized for its text now: one made with no text has no height of its own.
       height = label.get_content_height(width)
       label.render(rl.Rectangle(x, y, width, height))
       return y + height
@@ -98,7 +96,6 @@ class CommaViewPairingDialogMici(NavWidget):
       y = draw(self._code_label, y) + 8
     draw(self._detail, y)
 
-  # Open while someone fetches their phone: the settings would close after a few seconds with the car on.
   def show_event(self):
     super().show_event()
     device.set_override_interactive_timeout(PAIRING_SCREEN_TIMEOUT_S)

@@ -18,10 +18,7 @@ from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.lib.wrap_text import wrap_text
 
-# A new code a little before the comma stops taking the last one (ten minutes).
 REFRESH_BEFORE_EXPIRY_S = 30
-# How long the pairing screen stays open untouched: the settings close after a few seconds while the car is on,
-# before anyone could fetch their phone. A code lasts ten minutes; the screen makes the next one itself.
 PAIRING_SCREEN_TIMEOUT_S = 10 * 60
 
 UNAVAILABLE_MESSAGES = {
@@ -35,7 +32,6 @@ def pairing_message(reason: str) -> str:
 
 
 class CommaViewPairingDialog(PairingDialog):
-  """A one-time code for CommaView's app, as a QR code and as text, with the comma's address."""
 
   def __init__(self):
     PairingDialog.__init__(self)
@@ -44,7 +40,6 @@ class CommaViewPairingDialog(PairingDialog):
     self._fetching = False
     self._lock = threading.Lock()
 
-  # The base dialog asks for a URL on its own timer: the code has its own expiry instead.
   def _check_qr_refresh(self) -> None:
     with self._lock:
       due = self._code is None or time.monotonic() > self._code.expires_at - REFRESH_BEFORE_EXPIRY_S
@@ -72,7 +67,7 @@ class CommaViewPairingDialog(PairingDialog):
     return self._code.qr_payload() if self._code else ""
 
   def _qr_up_to_date(self) -> None:
-    # Make the texture on the UI thread (raylib), once for each new code.
+    # textures are made on the UI thread
     if self._code and self.last_qr_generation == float("-inf"):
       try:
         if self.qr_texture and self.qr_texture.id != 0:
