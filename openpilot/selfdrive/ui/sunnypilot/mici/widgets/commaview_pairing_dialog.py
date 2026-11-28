@@ -62,7 +62,8 @@ class CommaViewPairingDialogMici(NavWidget):
       try:
         if self._qr_texture and self._qr_texture.id != 0:
           rl.unload_texture(self._qr_texture)
-        self._qr_texture = make_texture(code.qr_payload(), inverted=True)
+        # Dark on light, with its quiet zone: CommaView's scanner, like most apps', doesn't read an inverted code.
+        self._qr_texture = make_texture(code.qr_payload())
       except Exception:
         cloudlog.exception("commaview: QR code failed")
         self._qr_texture = None
