@@ -16,13 +16,11 @@ it without blocking the UI thread.
 """
 from __future__ import annotations
 
-import collections
 import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -49,13 +47,6 @@ JOB_TIMEOUT_S = 15 * 60
 PAIR_TIMEOUT_S = 10
 # After a check someone asked for, how long "up to date" stays on the button.
 CHECK_ANSWER_SHOWN_S = 4.0
-# While a job runs, how often the system's load is written to its log (with how smoothly the panel drew meanwhile).
-SAMPLE_EVERY_S = 1.0
-# Opening the panel with nothing running samples the same for this long (panel.log): what's normal, to compare with.
-PANEL_WATCH_S = 20.0
-PANEL_WATCH_EVERY_S = 60.0
-# How often the profiler looks at where the UI's drawing thread is, while sampling.
-PROFILE_EVERY_S = 0.01
 
 
 class UpdateState(Enum):
@@ -196,17 +187,6 @@ class _JobLog:
         self._file = None
 
 
-def _cpu_times() -> tuple[int, int, int] | None:
-  """All CPUs' jiffies from /proc/stat: in total, idle, and idle waiting on storage (iowait)."""
-  try:
-    with open("/proc/stat") as f:
-      fields = [int(v) for v in f.readline().split()[1:]]
-  except (OSError, ValueError):
-    return None
-  idle, iowait = fields[3], fields[4] if len(fields) > 4 else 0
-  return sum(fields), idle, iowait
-
-
 # How far below normal the installer and the pairing helper run.
 BACKGROUND_NICE = 10
 
@@ -229,79 +209,6 @@ def _as_background() -> None:
     pass
 
 
-def _name_thread(name: str) -> None:
-  """Gives the calling thread a name of its own in /proc (prctl PR_SET_NAME), so the samples can tell the UI's own
-  drawing from this module's threads in the UI's process."""
-  try:
-    import ctypes
-    ctypes.CDLL(None).prctl(15, name.encode()[:15], 0, 0, 0)
-  except Exception:
-    pass
-
-
-def _thread_times() -> dict[int, tuple[str, int]]:
-  """This process's threads: name ("ui" for the main thread, which draws) and CPU jiffies."""
-  times = {}
-  main = os.getpid()
-  try:
-    tids = os.listdir("/proc/self/task")
-  except OSError:
-    return times
-  for tid in tids:
-    try:
-      with open(f"/proc/self/task/{tid}/stat") as f:
-        stat = f.read()
-      name = "ui" if int(tid) == main else stat[stat.index("(") + 1:stat.rindex(")")]
-      rest = stat[stat.rindex(")") + 2:].split()
-      times[int(tid)] = (name, int(rest[11]) + int(rest[12]))
-    except (OSError, ValueError, IndexError):
-      continue
-  return times
-
-
-def _main_wchan() -> str:
-  """What the UI's main (drawing) thread is doing to the kernel: R when running, else what it sleeps on."""
-  tid = os.getpid()
-  try:
-    with open(f"/proc/self/task/{tid}/stat") as f:
-      stat = f.read()
-    state = stat[stat.rindex(")") + 2]
-    if state == "R":
-      return "running"
-    with open(f"/proc/self/task/{tid}/wchan") as f:
-      return f"{state}:{f.read().strip() or '?'}"
-  except (OSError, IndexError):
-    return "?"
-
-
-def _main_where(main_ident: int | None) -> str:
-  """The line the main thread runs, and its caller's, as file:line function."""
-  frame = sys._current_frames().get(main_ident) if main_ident else None
-  where = []
-  while frame is not None and len(where) < 2:
-    code = frame.f_code
-    where.append(f"{os.path.basename(code.co_filename)}:{frame.f_lineno} {code.co_name}")
-    frame = frame.f_back
-  return " < ".join(where) or "?"
-
-
-def _process_times() -> dict[int, tuple[str, int]]:
-  """Each process's name and CPU jiffies (user + system), from /proc/<pid>/stat."""
-  times = {}
-  for pid in os.listdir("/proc"):
-    if not pid.isdigit():
-      continue
-    try:
-      with open(f"/proc/{pid}/stat") as f:
-        stat = f.read()
-      name = stat[stat.index("(") + 1:stat.rindex(")")]
-      rest = stat[stat.rindex(")") + 2:].split()
-      times[int(pid)] = (name, int(rest[11]) + int(rest[12]))
-    except (OSError, ValueError, IndexError):
-      continue
-  return times
-
-
 class CommaViewIntegration:
   """What a settings panel asks for, from the UI thread: every call returns at once; the work runs in a thread."""
 
@@ -318,9 +225,6 @@ class CommaViewIntegration:
     self._checking = False
     self._announce_check = False
     self._check_answered_at = float("-inf")
-    # The longest gap between two of the panel's frames since the sampler last looked (note_frame).
-    self._frame_gap_max = 0.0
-    self._panel_watched_at = float("-inf")
 
   # --- status -----------------------------------------------------------------------------------------------------
 
@@ -356,7 +260,6 @@ class CommaViewIntegration:
       return time.monotonic() - self._check_answered_at < CHECK_ANSWER_SHOWN_S
 
   def _refresh_status(self) -> None:
-    _name_thread("cv-status")
     with self._lock:
       generation = self._check_generation
     status = RuntimeStatus()
@@ -416,7 +319,6 @@ class CommaViewIntegration:
       if self._job.state == JobState.RUNNING:
         return False
       self._job = Job(kind=kind, state=JobState.RUNNING, started_at=time.monotonic())
-      self._frame_gap_max = 0.0
     threading.Thread(target=self._run_job, args=(kind, queue_if_driving), daemon=True).start()
     return True
 
@@ -434,23 +336,13 @@ class CommaViewIntegration:
       shutil.copyfileobj(answer, f)
     return ["bash", script, *queue]
 
-  def note_frame(self, seconds: float) -> None:
-    """The panel drew a frame that took [seconds] (raylib's frame time): while a job runs, its log says how smoothly
-    the UI drew, beside the system's load, to find what makes it stutter."""
-    if seconds > self._frame_gap_max:
-      self._frame_gap_max = seconds
-
   def _run_job(self, kind: JobKind, queue_if_driving: bool) -> None:
-    _name_thread("cv-job")
     os.makedirs(LOG_DIR, exist_ok=True)
     log_path = os.path.join(LOG_DIR, f"{kind.value}.log")
     exit_code: int | None = None
     lines: list[str] = []
     started = time.monotonic()
     log = _JobLog(log_path, started)
-    stop = threading.Event()
-    sampler = threading.Thread(target=self._sample, args=(log, stop), daemon=True)
-    sampler.start()
     try:
       with tempfile.TemporaryDirectory(prefix="commaview-") as workdir:
         log.write("downloading the installer" if kind == JobKind.INSTALL else f"starting {kind.value}")
@@ -473,8 +365,6 @@ class CommaViewIntegration:
     except Exception as e:
       lines.append(f"{type(e).__name__}: {e}")
       log.write(lines[-1])
-    stop.set()
-    sampler.join(timeout=2)
     log.write(f"finished: exit {exit_code}")
     log.close()
     output = "\n".join(lines)
@@ -491,81 +381,6 @@ class CommaViewIntegration:
       self._job = Job(kind=kind, state=state, started_at=self._job.started_at, exit_code=exit_code, last_line=_last_line(output))
       self._status_at = float("-inf")  # read the status again now
       self._current_release_at = float("-inf")
-
-  def watch_panel(self) -> None:
-    """The panel opened: with nothing running, sample for a while into panel.log, for what's normal on this comma
-    (at most once a minute)."""
-    with self._lock:
-      if self._job.state == JobState.RUNNING or time.monotonic() - self._panel_watched_at < PANEL_WATCH_EVERY_S:
-        return
-      self._panel_watched_at = time.monotonic()
-      self._frame_gap_max = 0.0
-
-    def watch():
-      try:
-        os.makedirs(LOG_DIR, exist_ok=True)
-      except OSError:
-        return
-      log = _JobLog(os.path.join(LOG_DIR, "panel.log"), time.monotonic())
-      log.write("the panel opened, nothing running")
-      stop = threading.Event()
-      threading.Timer(PANEL_WATCH_S, stop.set).start()
-      self._sample(log, stop)
-      log.close()
-
-    threading.Thread(target=watch, daemon=True).start()
-
-  def _sample(self, log: _JobLog, stop: threading.Event) -> None:
-    """Each second while a job runs: the CPU's use (and how much of it waited on storage), the processes that used
-    most, how the UI's own process spent its CPU (drawing, and each of this module's threads), and the panel's
-    slowest frame, into the job's log."""
-    _name_thread("cv-sampler")
-    # Where the drawing thread is, every 10 ms: the Python line, and what the kernel says it waits on.
-    wheres: collections.Counter[str] = collections.Counter()
-    waits: collections.Counter[str] = collections.Counter()
-    counts_lock = threading.Lock()
-    main_ident = threading.main_thread().ident
-
-    def profile():
-      _name_thread("cv-profiler")
-      while not stop.wait(PROFILE_EVERY_S):
-        wait, where = _main_wchan(), _main_where(main_ident)
-        with counts_lock:
-          waits[wait] += 1
-          wheres[where] += 1
-
-    threading.Thread(target=profile, daemon=True).start()
-    before, procs_before, threads_before = _cpu_times(), _process_times(), _thread_times()
-    while not stop.wait(SAMPLE_EVERY_S):
-      now, procs, threads = _cpu_times(), _process_times(), _thread_times()
-      parts = []
-      if before and now:
-        total = max(1, now[0] - before[0])
-        busy = 100 * (total - (now[1] - before[1]) - (now[2] - before[2])) / total
-        parts.append(f"cpu {busy:.0f}% iowait {100 * (now[2] - before[2]) / total:.0f}%")
-      used = sorted(((t - procs_before[pid][1], name) for pid, (name, t) in procs.items() if pid in procs_before),
-                    reverse=True)[:3]
-      parts.append("top " + ", ".join(f"{name} {jiffies}" for jiffies, name in used if jiffies > 0))
-      by_name: dict[str, int] = {}
-      for tid, (name, t) in threads.items():
-        label = name if name == "ui" or name.startswith("cv-") else "other"
-        by_name[label] = by_name.get(label, 0) + t - threads_before.get(tid, (name, t))[1]
-      parts.append("ui process " + ", ".join(f"{name} {by_name[name]}" for name in sorted(by_name, key=lambda n: (n != "ui", n))))
-      gap, self._frame_gap_max = self._frame_gap_max, 0.0
-      parts.append(f"ui slowest frame {gap * 1000:.0f} ms" if gap else "ui not on this panel")
-      try:
-        with open("/proc/loadavg") as f:
-          parts.append("load " + f.read().split()[0])
-      except OSError:
-        pass
-      log.write("-- " + "; ".join(parts))
-      with counts_lock:
-        top_waits, top_wheres = waits.most_common(3), wheres.most_common(3)
-        waits.clear()
-        wheres.clear()
-      log.write("   ui waits " + ", ".join(f"{w} x{n}" for w, n in top_waits))
-      log.write("   ui at " + " | ".join(f"{w} x{n}" for w, n in top_wheres))
-      before, procs_before, threads_before = now, procs, threads
 
   # --- pairing ----------------------------------------------------------------------------------------------------
 

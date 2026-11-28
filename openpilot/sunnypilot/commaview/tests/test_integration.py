@@ -215,19 +215,15 @@ def test_commaview_com_is_asked_with_the_integrations_user_agent(control_api):
   assert not control_api["_agent"].startswith("Python-urllib")
 
 
-def test_job_log_places_each_line_and_samples_the_system(runtime, monkeypatch):
-  monkeypatch.setattr(integration, "SAMPLE_EVERY_S", 0.1)
-  write_script(runtime / "install.sh", 'echo "unpacking"\nsleep 0.4\necho "done"\n')
+def test_job_log_places_each_line_at_its_second(runtime):
+  write_script(runtime / "install.sh", 'echo "unpacking"\nsleep 0.2\necho "done"\n')
   cv = CommaViewIntegration()
   cv.start(JobKind.UPDATE)
-  cv.note_frame(0.25)
   wait_for(lambda: cv.job().state != JobState.RUNNING)
   log = (runtime.parent / "logs" / "update.log").read_text().splitlines()
   # Each line starts with the seconds since the job started.
   assert all(line.split("s  ", 1)[0].strip().replace(".", "").isdigit() for line in log)
   assert any(line.endswith("s  unpacking") for line in log) and log[-1].endswith("finished: exit 0")
-  samples = [line for line in log if "  -- cpu " in line]
-  assert samples and "ui slowest frame 250 ms" in samples[0]
   assert cv.job().state == JobState.DONE and cv.job().last_line == "done"
 
 
@@ -252,39 +248,6 @@ def test_a_tapped_check_shows_its_answer_for_a_moment(runtime, control_api, monk
   wait_for(lambda: not cv.checking())
   assert cv.just_checked() and cv.status().update == UpdateState.UP_TO_DATE
   wait_for(lambda: not cv.just_checked())
-
-
-def test_samples_tell_the_uis_drawing_from_this_modules_threads(runtime, monkeypatch):
-  monkeypatch.setattr(integration, "SAMPLE_EVERY_S", 0.1)
-  monkeypatch.setattr(integration, "PANEL_WATCH_S", 0.35)
-  cv = CommaViewIntegration()
-  cv.watch_panel()
-  cv.watch_panel()  # once a minute at most
-  log_path = runtime.parent / "logs" / "panel.log"
-  wait_for(lambda: log_path.exists() and "ui process" in log_path.read_text())
-  time.sleep(0.5)
-  log = log_path.read_text().splitlines()
-  assert log[0].endswith("the panel opened, nothing running")
-  samples = [line for line in log if "  -- cpu " in line]
-  assert 2 <= len(samples) <= 4
-  assert all("ui process ui " in line and "cv-sampler" in line for line in samples)
-
-
-def test_samples_say_where_the_drawing_thread_is(runtime, monkeypatch):
-  monkeypatch.setattr(integration, "SAMPLE_EVERY_S", 0.1)
-  monkeypatch.setattr(integration, "PANEL_WATCH_S", 0.35)
-  cv = CommaViewIntegration()
-  cv.watch_panel()
-  log_path = runtime.parent / "logs" / "panel.log"
-
-
-  def drawing():
-    time.sleep(0.6)
-
-  drawing()  # the main thread here, as the UI's drawing
-  wait_for(lambda: log_path.exists() and "ui at " in log_path.read_text())
-  log = log_path.read_text()
-  assert " drawing < test_integration.py:" in log and "ui waits S:" in log
 
 
 PROBE = "import os; print(os.sched_getscheduler(0) == os.SCHED_OTHER, len(os.sched_getaffinity(0)) == os.cpu_count(), os.nice(0))"

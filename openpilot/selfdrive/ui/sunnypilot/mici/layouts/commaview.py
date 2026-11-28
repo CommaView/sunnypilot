@@ -121,15 +121,12 @@ class CommaViewLayoutMici(NavScroller):
     # The settings close after a few seconds without a touch while the car is on: not while CommaView is working.
     if busy or checking:
       device._reset_interactive_timeout()
-    commaview.note_frame(rl.get_frame_time())
     self._report_job()
 
   def show_event(self):
     super().show_event()
     # A release may have come out since the last look (every quarter of an hour).
     commaview.check_for_update(announce=False)
-    # What's normal on this comma, to compare an install's log with (panel.log).
-    commaview.watch_panel()
 
   def _handle_main(self):
     status = commaview.status()
