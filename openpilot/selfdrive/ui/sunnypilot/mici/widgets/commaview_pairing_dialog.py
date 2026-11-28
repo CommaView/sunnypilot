@@ -10,10 +10,12 @@ import time
 import pyray as rl
 from openpilot.common.qrcode import make_texture
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.ui.ui_state import device
 from openpilot.sunnypilot.commaview.integration import commaview, PairingCode, PairingUnavailable
 from openpilot.system.ui.lib.application import FontWeight
 from openpilot.system.ui.lib.multilang import tr
-from openpilot.system.ui.sunnypilot.widgets.commaview_pairing_dialog import REFRESH_BEFORE_EXPIRY_S, pairing_message
+from openpilot.system.ui.sunnypilot.widgets.commaview_pairing_dialog import PAIRING_SCREEN_TIMEOUT_S, REFRESH_BEFORE_EXPIRY_S, \
+  pairing_message
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.nav_widget import NavWidget
 
@@ -95,6 +97,15 @@ class CommaViewPairingDialogMici(NavWidget):
       self._detail.set_text(f"{address}\n" + tr("new code in") + f" {left // 60}:{left % 60:02d}")
       y = draw(self._code_label, y) + 8
     draw(self._detail, y)
+
+  # Open while someone fetches their phone: the settings would close after a few seconds with the car on.
+  def show_event(self):
+    super().show_event()
+    device.set_override_interactive_timeout(PAIRING_SCREEN_TIMEOUT_S)
+
+  def hide_event(self):
+    super().hide_event()
+    device.set_override_interactive_timeout(None)
 
   def __del__(self):
     if self._qr_texture and self._qr_texture.id != 0:

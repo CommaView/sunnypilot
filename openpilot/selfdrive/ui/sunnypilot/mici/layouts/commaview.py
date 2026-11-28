@@ -8,7 +8,7 @@ import pyray as rl
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigConfirmationDialog
 from openpilot.selfdrive.ui.sunnypilot.mici.widgets.commaview_pairing_dialog import CommaViewPairingDialogMici
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.sunnypilot.commaview.integration import commaview, Job, JobKind, JobState, UpdateState
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
@@ -51,6 +51,7 @@ class CommaViewInfo(Widget):
   def _update_state(self):
     super()._update_state()
     self._status.set_text(status_text())
+    # The release it would update to is on the update button.
     self._version.set_text(commaview.status().version or tr("none"))
 
   def _render(self, _):
@@ -68,6 +69,7 @@ class CommaViewLayoutMici(NavScroller):
     self._info = CommaViewInfo()
 
     self._main_btn = BigButton(tr("install"), "")
+    self._main_value = ""
     self._main_btn.set_click_callback(self._handle_main)
     self._pair_btn = BigButton(tr("pair"), "")
     self._pair_btn.set_click_callback(lambda: gui_app.push_widget(CommaViewPairingDialogMici()))
@@ -84,20 +86,49 @@ class CommaViewLayoutMici(NavScroller):
     busy = commaview.job().state == JobState.RUNNING
     offroad = not ui_state.is_onroad()
 
-    self._main_btn.set_text(tr("update") if status.installed else tr("install"))
-    # Up to date, or newer than the current release (an alpha tester's, from the app): nothing to update to here.
-    self._main_btn.set_visible(not (status.installed and status.update in (UpdateState.UP_TO_DATE, UpdateState.AHEAD)))
-    self._main_btn.set_enabled(offroad and not busy)
+    checking = commaview.checking()
+    # Install; update when there's one; otherwise check for update, as openpilot's software screen: "checking...",
+    # then "up to date" for a moment.
+    if not status.installed:
+      text, value = tr("install"), ""
+    elif status.update == UpdateState.AVAILABLE:
+      text, value = tr("update"), status.current_release
+    elif checking:
+      text, value = "", tr("checking...")
+    elif commaview.just_checked():
+      text, value = "", tr("up to date") if status.update in (UpdateState.UP_TO_DATE, UpdateState.AHEAD) else \
+        tr("couldn't check")
+    else:
+      text, value = tr("check for update"), ""
+    if text != self._main_btn.get_text() or value != self._main_value:
+      self._main_btn.set_text(text)
+      self._main_btn.set_value(value)
+      self._main_value = value
+    installs = not status.installed or status.update == UpdateState.AVAILABLE
+    self._main_btn.set_enabled(not busy and not checking and (offroad or not installs))
     self._pair_btn.set_visible(status.running)
     self._pair_btn.set_enabled(not busy)
     self._reboot_btn.set_visible(status.reboot_required and not busy)
     self._reboot_btn.set_enabled(not ui_state.engaged)
     self._remove_btn.set_visible(status.installed)
     self._remove_btn.set_enabled(offroad and not busy)
+    # The settings close after a few seconds without a touch while the car is on: not while CommaView is working.
+    if busy or checking:
+      device._reset_interactive_timeout()
+    commaview.note_frame(rl.get_frame_time())
     self._report_job()
 
+  def show_event(self):
+    super().show_event()
+    # A release may have come out since the last look (every quarter of an hour).
+    commaview.check_for_update(announce=False)
+
   def _handle_main(self):
-    installed = commaview.status().installed
+    status = commaview.status()
+    if status.installed and status.update != UpdateState.AVAILABLE:
+      commaview.check_for_update()
+      return
+    installed = status.installed
     kind = JobKind.UPDATE if installed else JobKind.INSTALL
     icon = gui_app.texture("icons_mici/settings/device/update.png", 64, 64)
     gui_app.push_widget(BigConfirmationDialog(tr("slide to update") if installed else tr("slide to install"), icon,

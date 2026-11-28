@@ -211,3 +211,42 @@ def test_commaview_com_is_asked_with_the_integrations_user_agent(control_api):
   assert integration._fetch_current_release() == "v0.0.60-alpha.1"
   assert control_api["_agent"] == integration.USER_AGENT
   assert not control_api["_agent"].startswith("Python-urllib")
+
+
+def test_job_log_places_each_line_and_samples_the_system(runtime, monkeypatch):
+  monkeypatch.setattr(integration, "SAMPLE_EVERY_S", 0.1)
+  write_script(runtime / "install.sh", 'echo "unpacking"\nsleep 0.4\necho "done"\n')
+  cv = CommaViewIntegration()
+  cv.start(JobKind.UPDATE)
+  cv.note_frame(0.25)
+  wait_for(lambda: cv.job().state != JobState.RUNNING)
+  log = (runtime.parent / "logs" / "update.log").read_text().splitlines()
+  # Each line starts with the seconds since the job started.
+  assert all(line.split("s  ", 1)[0].strip().replace(".", "").isdigit() for line in log)
+  assert any(line.endswith("s  unpacking") for line in log) and log[-1].endswith("finished: exit 0")
+  samples = [line for line in log if "  -- cpu " in line]
+  assert samples and "ui slowest frame 250 ms" in samples[0]
+  assert cv.job().state == JobState.DONE and cv.job().last_line == "done"
+
+
+def test_a_check_asks_for_the_current_release_at_once(runtime, control_api):
+  (runtime / "version.env").write_text('RELEASE_TAG="v0.0.60-alpha.1"\n')
+  cv = CommaViewIntegration()
+  wait_for(lambda: cv.status().update == UpdateState.UP_TO_DATE)
+  # A release comes out: the 15-minute lookup hasn't seen it, a check does.
+  control_api["_current"] = "v0.0.61-beta"
+  assert cv.status().update == UpdateState.UP_TO_DATE
+  cv.check_for_update(announce=False)
+  assert cv.checking()
+  wait_for(lambda: not cv.checking())
+  assert cv.status().update == UpdateState.AVAILABLE and not cv.just_checked()
+
+
+def test_a_tapped_check_shows_its_answer_for_a_moment(runtime, control_api, monkeypatch):
+  monkeypatch.setattr(integration, "CHECK_ANSWER_SHOWN_S", 0.3)
+  (runtime / "version.env").write_text('RELEASE_TAG="v0.0.60-alpha.1"\n')
+  cv = CommaViewIntegration()
+  cv.check_for_update()
+  wait_for(lambda: not cv.checking())
+  assert cv.just_checked() and cv.status().update == UpdateState.UP_TO_DATE
+  wait_for(lambda: not cv.just_checked())

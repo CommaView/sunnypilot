@@ -5,7 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import pyray as rl
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.sunnypilot.commaview.integration import commaview, JobKind, JobState, UpdateState
 from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.lib.multilang import tr
@@ -61,6 +61,10 @@ def _status_text() -> str:
     return tr("Installed, not running") + f" - {status.version}"
   if status.reboot_required:
     return tr("Reboot to finish") + f" - {status.version}"
+  if status.update == UpdateState.AVAILABLE and status.current_release:
+    return tr("Update to") + f" {status.current_release} - {status.version}"
+  if commaview.just_checked() and status.update in (UpdateState.UP_TO_DATE, UpdateState.AHEAD):
+    return tr("Up to date") + f" - {status.version}"
   return tr("Running") + f" - {status.version}"
 
 
@@ -125,17 +129,24 @@ class CommaViewLayout(Widget):
     status = commaview.status()
     if not status.installed:
       return tr("INSTALL")
-    # This comma has the current release, or a newer one from the app (an alpha tester's): nothing to update to here.
-    return tr("UP TO DATE") if status.update in (UpdateState.UP_TO_DATE, UpdateState.AHEAD) else tr("UPDATE")
+    if status.update == UpdateState.AVAILABLE:
+      return tr("UPDATE")
+    # The current release, or a newer one from the app (an alpha tester's): a tap asks commaview.com again.
+    return tr("CHECKING...") if commaview.checking() else tr("CHECK")
 
   @staticmethod
   def _main_button_enabled() -> bool:
     status = commaview.status()
-    up_to_date = status.installed and status.update in (UpdateState.UP_TO_DATE, UpdateState.AHEAD)
-    return commaview.job().state != JobState.RUNNING and not ui_state.is_onroad() and not up_to_date
+    installs = not status.installed or status.update == UpdateState.AVAILABLE
+    return commaview.job().state != JobState.RUNNING and not commaview.checking() and \
+      (not installs or not ui_state.is_onroad())
 
   def _handle_main_button(self):
-    installed = commaview.status().installed
+    status = commaview.status()
+    if status.installed and status.update != UpdateState.AVAILABLE:
+      commaview.check_for_update()
+      return
+    installed = status.installed
     kind = JobKind.UPDATE if installed else JobKind.INSTALL
     text = (tr("Update CommaView to the current release?") if installed else
             tr("Install CommaView? It downloads the runtime from commaview.com and changes sunnypilot's onroad screen " +
@@ -192,6 +203,10 @@ class CommaViewLayout(Widget):
 
   def _update_state(self):
     super()._update_state()
+    # The settings close after a few seconds without a touch while the car is on: not while CommaView is working.
+    if commaview.job().state == JobState.RUNNING or commaview.checking():
+      device._reset_interactive_timeout()
+    commaview.note_frame(rl.get_frame_time())
     self._report_job()
 
   def _render(self, rect: rl.Rectangle):
@@ -200,3 +215,5 @@ class CommaViewLayout(Widget):
   def show_event(self):
     super().show_event()
     self._scroller.show_event()
+    # A release may have come out since the last look (every quarter of an hour).
+    commaview.check_for_update(announce=False)

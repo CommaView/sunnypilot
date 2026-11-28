@@ -10,6 +10,7 @@ import time
 import pyray as rl
 from openpilot.common.qrcode import make_texture
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.ui.ui_state import device
 from openpilot.selfdrive.ui.widgets.pairing_dialog import PairingDialog
 from openpilot.sunnypilot.commaview.integration import commaview, PairingCode, PairingUnavailable
 from openpilot.system.ui.lib.application import FontWeight, gui_app
@@ -19,6 +20,9 @@ from openpilot.system.ui.lib.wrap_text import wrap_text
 
 # A new code a little before the comma stops taking the last one (ten minutes).
 REFRESH_BEFORE_EXPIRY_S = 30
+# How long the pairing screen stays open untouched: the settings close after a few seconds while the car is on,
+# before anyone could fetch their phone. A code lasts ten minutes; the screen makes the next one itself.
+PAIRING_SCREEN_TIMEOUT_S = 10 * 60
 
 UNAVAILABLE_MESSAGES = {
   "not_installed": tr_noop("Install CommaView first."),
@@ -81,6 +85,14 @@ class CommaViewPairingDialog(PairingDialog):
 
   def _update_state(self):
     pass  # the base dialog closes itself once comma prime pairs: not this one's business
+
+  def show_event(self):
+    super().show_event()
+    device.set_override_interactive_timeout(PAIRING_SCREEN_TIMEOUT_S)
+
+  def hide_event(self):
+    super().hide_event()
+    device.set_override_interactive_timeout(None)
 
   def _render(self, rect: rl.Rectangle) -> int:
     rl.clear_background(rl.Color(224, 224, 224, 255))
